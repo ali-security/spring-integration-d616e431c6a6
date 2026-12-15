@@ -17,17 +17,25 @@
 package org.springframework.integration.codec.kryo;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
 import org.assertj.core.data.Offset;
 import org.junit.Test;
+
+import org.springframework.integration.support.MessageBuilder;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.support.GenericMessage;
+
+import com.esotericsoftware.kryo.KryoException;
 
 /**
  * @author David Turanski
@@ -125,6 +133,112 @@ public class KryoCodecTests {
 		Foo foo2 = codec.decode(bos.toByteArray(), Foo.class);
 		assertThat(foo2.get("one")).isEqualTo(1);
 		assertThat(foo2.get("two")).isEqualTo(2);
+	}
+
+	@Test
+	public void testDeniedTypeIsRejectedOnDecode() throws IOException {
+		PojoCodec codec = new PojoCodec();
+		Map<String, Object> map = new HashMap<>();
+		map.put("gadget", new ProcessBuilder("touch", "/tmp/pwned"));
+		byte[] bytes = codec.encode(map);
+		assertThatExceptionOfType(KryoException.class)
+				.isThrownBy(() -> codec.decode(bytes, HashMap.class))
+				.withMessageContaining("Class is not allowed to be deserialized: java.lang.ProcessBuilder");
+	}
+
+	@Test
+	public void testDeniedArrayTypeIsRejectedOnDecode() throws IOException {
+		PojoCodec codec = new PojoCodec();
+		Map<String, Object> map = new HashMap<>();
+		map.put("gadgets", new ProcessBuilder[] { new ProcessBuilder("touch", "/tmp/pwned") });
+		byte[] bytes = codec.encode(map);
+		assertThatExceptionOfType(KryoException.class)
+				.isThrownBy(() -> codec.decode(bytes, HashMap.class))
+				.withMessageContaining("Class is not allowed to be deserialized: [Ljava.lang.ProcessBuilder;");
+	}
+
+	@Test
+	public void testExplicitlyRegisteredDeniedTypeIsAllowed() throws IOException {
+		PojoCodec codec = new PojoCodec(new KryoClassListRegistrar(Collections.singletonList(ProcessBuilder.class)));
+		Map<String, Object> map = new HashMap<>();
+		map.put("trusted", new ProcessBuilder("echo", "hello"));
+		Map<?, ?> decoded = codec.decode(codec.encode(map), HashMap.class);
+		assertThat(((ProcessBuilder) decoded.get("trusted")).command()).containsExactly("echo", "hello");
+	}
+
+	@Test
+	public void testMessageWithDeniedHeaderValueIsRejectedOnDecode() throws IOException {
+		MessageCodec codec = new MessageCodec();
+		Message<String> message = MessageBuilder.withPayload("foo")
+				.setHeader("bar", "baz")
+				.build();
+		Message<?> decoded = codec.decode(codec.encode(message), GenericMessage.class);
+		assertThat(decoded.getPayload()).isEqualTo("foo");
+		assertThat(decoded.getHeaders().get("bar")).isEqualTo("baz");
+
+		byte[] bytes = codec.encode(MessageBuilder.withPayload("foo")
+				.setHeader("gadget", new ProcessBuilder("touch", "/tmp/pwned"))
+				.build());
+		assertThatExceptionOfType(KryoException.class)
+				.isThrownBy(() -> codec.decode(bytes, GenericMessage.class))
+				.withMessageContaining("Class is not allowed to be deserialized: java.lang.ProcessBuilder");
+	}
+
+	@Test
+	public void testUnlistedPojoRoundTripsWithoutRegistration() throws IOException {
+		PojoCodec codec = new PojoCodec();
+		Map<String, Object> map = new HashMap<>();
+		map.put("child", new CustomChild());
+		Map<?, ?> decoded = codec.decode(codec.encode(map), HashMap.class);
+		assertThat(((CustomChild) decoded.get("child")).getValue()).isEqualTo("foo");
+	}
+
+	@Test
+	public void testDenyListPropertyDeniesClassAndSubclasses() throws IOException {
+		System.setProperty(DenyListKryo.DENY_LIST_PROPERTY, " com.example.Unused , " + CustomBase.class.getName());
+		try {
+			PojoCodec codec = new PojoCodec();
+			Map<String, Object> map = new HashMap<>();
+			map.put("child", new CustomChild());
+			byte[] bytes = codec.encode(map);
+			assertThatExceptionOfType(KryoException.class)
+					.isThrownBy(() -> codec.decode(bytes, HashMap.class))
+					.withMessageContaining("Class is not allowed to be deserialized: " + CustomChild.class.getName());
+		}
+		finally {
+			System.clearProperty(DenyListKryo.DENY_LIST_PROPERTY);
+		}
+	}
+
+	@Test
+	public void testDenyListPropertyDeniesPrefix() throws IOException {
+		System.setProperty(DenyListKryo.DENY_LIST_PROPERTY, KryoCodecTests.class.getName() + "$Custom*");
+		try {
+			PojoCodec codec = new PojoCodec();
+			Map<String, Object> map = new HashMap<>();
+			map.put("base", new CustomBase());
+			byte[] bytes = codec.encode(map);
+			assertThatExceptionOfType(KryoException.class)
+					.isThrownBy(() -> codec.decode(bytes, HashMap.class))
+					.withMessageContaining("Class is not allowed to be deserialized: " + CustomBase.class.getName());
+		}
+		finally {
+			System.clearProperty(DenyListKryo.DENY_LIST_PROPERTY);
+		}
+	}
+
+	static class CustomBase {
+
+		private String value = "foo";
+
+		public String getValue() {
+			return this.value;
+		}
+
+	}
+
+	static class CustomChild extends CustomBase {
+
 	}
 
 	static class SomeClassWithNoDefaultConstructors {

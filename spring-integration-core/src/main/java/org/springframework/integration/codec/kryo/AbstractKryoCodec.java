@@ -43,7 +43,7 @@ public abstract class AbstractKryoCodec implements Codec {
 
 	protected AbstractKryoCodec() {
 		KryoFactory factory = () -> {
-			Kryo kryo = new Kryo();
+			Kryo kryo = new DenyListKryo();
 			// configure Kryo instance, customize settings
 			configureKryoInstance(kryo);
 			return kryo;
